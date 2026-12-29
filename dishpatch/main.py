@@ -7,6 +7,7 @@ from discord.ext import commands
 from .cogs.chores import send_error
 from .config import settings
 from .db import init_db
+from .views import ALL_BUTTONS
 
 log = logging.getLogger("dishpatch")
 
@@ -21,6 +22,7 @@ class Dishpatch(commands.Bot):
 
     async def setup_hook(self):
         await init_db()
+        self.add_dynamic_items(*ALL_BUTTONS)  # buttons on old cards keep working after restarts
         for ext in EXTENSIONS:
             await self.load_extension(ext)
         if settings.dev_guild_id:
@@ -34,7 +36,7 @@ class Dishpatch(commands.Bot):
 
     async def on_ready(self):
         log.info("Dispatch online as %s in %d server(s)", self.user, len(self.guilds))
-        await self.change_presence(activity=discord.Activity(type=discord.ActivityType.listening, name="for /done"))
+        await self.change_presence(activity=discord.Activity(type=discord.ActivityType.listening, name="/help"))
 
     async def on_tree_error(self, interaction: discord.Interaction, error: discord.app_commands.AppCommandError):
         await send_error(interaction, error)

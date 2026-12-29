@@ -86,6 +86,19 @@ async def test_sweep_reminds_once_then_passes_call_on(s):
     assert events[0].next_call.assignee.user_id == BOB
 
 
+async def test_close_button_closes_only_open_calls(s):
+    await svc.join(s, GUILD, ALICE)
+    await svc.join(s, GUILD, BOB)
+    _, call = await svc.add_chore(s, GUILD, "Dishes", every_days=1, points=1)
+
+    done = await svc.complete_call(s, GUILD, call.id, ALICE)
+    assert done.next_call.assignee.user_id == BOB
+    with pytest.raises(svc.DishpatchError, match="already closed"):
+        await svc.complete_call(s, GUILD, call.id, BOB)  # old card's button pressed again
+    with pytest.raises(svc.DishpatchError):
+        await svc.complete_call(s, guild_id=999, call_id=done.next_call.id, user_id=BOB)  # other server
+
+
 async def test_duplicate_and_invalid_chores(s):
     await svc.add_chore(s, GUILD, "Dishes", 2, 1)
     with pytest.raises(svc.DishpatchError):

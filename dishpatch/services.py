@@ -1,14 +1,17 @@
 """Business logic. Cogs call these; nothing here imports discord, so it is all unit-testable."""
+import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .models import Call, CallStatus, Chore, Household, Roommate, utcnow
+from .config import settings
+from .models import Call, CallStatus, Chore, Dispute, Household, ProofMode, Roommate, utcnow
 from .rotation import next_in_rotation
 
 COVER_BONUS = 1  # extra point for doing a chore that was dispatched to someone else
+PHOTO_BONUS = 1  # extra point for attaching photo proof (in optional mode)
 
 
 class DishpatchError(Exception):
@@ -130,7 +133,9 @@ async def dispatch_unassigned(s: AsyncSession, guild_id: int) -> list[Call]:
     return created
 
 
-async def add_chore(s: AsyncSession, guild_id: int, name: str, every_days: int, points: int) -> tuple[Chore, Call | None]:
+async def add_chore(
+    s: AsyncSession, guild_id: int, name: str, every_days: int, points: int, proof_mode: ProofMode | None = None
+) -> tuple[Chore, Call | None]:
     await require_household(s, guild_id)
     name = name.strip()
     if not name:
@@ -142,7 +147,7 @@ async def add_chore(s: AsyncSession, guild_id: int, name: str, every_days: int, 
     if await get_chore(s, guild_id, name):
         raise DishpatchError(f"There's already a chore called **{name}**.")
 
-    chore = Chore(guild_id=guild_id, name=name, every_days=every_days, points=points)
+    chore = Chore(guild_id=guild_id, name=name, every_days=every_days, points=points, proof_mode=proof_mode)
     s.add(chore)
     await s.flush()
     call = await dispatch(s, chore, None, utcnow() + timedelta(days=every_days))
@@ -161,38 +166,171 @@ async def remove_chore(s: AsyncSession, guild_id: int, name: str) -> Chore:
     return chore
 
 
+async def set_proof_mode(s: AsyncSession, guild_id: int, mode: ProofMode) -> Household:
+    house = await require_household(s, guild_id)
+    house.proof_mode = mode
+    await s.flush()
+    return house
+
+
+async def set_chore_proof(s: AsyncSession, guild_id: int, name: str, mode: ProofMode | None) -> Chore:
+    """Override photo proof for one chore. None = follow the house setting."""
+    chore = await get_chore(s, guild_id, name)
+    if chore is None:
+        raise DishpatchError(f"No chore called **{name}**.")
+    chore.proof_mode = mode
+    await s.flush()
+    return chore
+
+
+async def effective_proof_mode(s: AsyncSession, chore: Chore) -> ProofMode:
+    if chore.proof_mode is not None:
+        return chore.proof_mode
+    house = await get_household(s, chore.guild_id)
+    return house.proof_mode if house else ProofMode.OPTIONAL
+
+
 @dataclass
 class Completion:
     call: Call
     covered_for: Roommate | None  # set when someone did a chore that wasn't theirs
     points: int
     next_call: Call | None
+    photo_bonus: int = 0
 
 
-async def complete(s: AsyncSession, guild_id: int, chore_name: str, user_id: int) -> Completion:
-    """Mark a chore's open call done. Anyone on the roster can do it; covering for someone earns a bonus."""
+async def _require_responder(s: AsyncSession, guild_id: int, user_id: int) -> Roommate:
     mate = await get_roommate(s, guild_id, user_id)
     if mate is None or not mate.active:
         raise DishpatchError("Join the rotation with `/join` first.")
+    return mate
+
+
+async def complete(
+    s: AsyncSession, guild_id: int, chore_name: str, user_id: int, has_proof: bool = False
+) -> Completion:
+    """Mark a chore's open call done (used by /done). Anyone on the roster can do it."""
+    mate = await _require_responder(s, guild_id, user_id)
     chore = await get_chore(s, guild_id, chore_name)
     if chore is None:
         raise DishpatchError(f"No chore called **{chore_name}**.")
     call = await open_call_for(s, chore.id)
     if call is None:
         raise DishpatchError(f"**{chore.name}** has no open call right now.")
+    return await _close(s, call, chore, mate, has_proof)
 
+
+async def complete_call(
+    s: AsyncSession, guild_id: int, call_id: int, user_id: int, has_proof: bool = False
+) -> Completion:
+    """Close a specific call (used by the ✅ button on a dispatch card)."""
+    mate = await _require_responder(s, guild_id, user_id)
+    call = await _get_call(s, guild_id, call_id)
+    if call.status != CallStatus.OPEN:
+        raise DishpatchError(f"This **{call.chore.name}** call is already closed.")
+    return await _close(s, call, call.chore, mate, has_proof)
+
+
+async def _get_call(s: AsyncSession, guild_id: int, call_id: int) -> Call:
+    call = await s.get(Call, call_id)
+    if call is None or call.chore.guild_id != guild_id:
+        raise DishpatchError("That call doesn't exist anymore.")
+    return call
+
+
+async def _close(s: AsyncSession, call: Call, chore: Chore, mate: Roommate, has_proof: bool) -> Completion:
+    """Covering for someone earns a bonus point; so does photo proof in optional mode."""
+    mode = await effective_proof_mode(s, chore)
+    if mode == ProofMode.REQUIRED and not has_proof:
+        raise DishpatchError(
+            f"📸 **{chore.name}** needs photo proof. Run `/done chore:{chore.name}` and attach a photo in `proof`."
+        )
     covered_for = call.assignee if call.assignee_id != mate.id else None
-    points = chore.points + (COVER_BONUS if covered_for else 0)
+    photo_bonus = PHOTO_BONUS if has_proof and mode == ProofMode.OPTIONAL else 0
+    points = chore.points + (COVER_BONUS if covered_for else 0) + photo_bonus
 
     call.status = CallStatus.DONE
     call.completed_at = utcnow()
     call.completed_by_id = mate.id
     call.points_awarded = points
+    call.has_proof = has_proof
     await s.flush()
 
     # The rotation continues from whoever it was dispatched to, so covering doesn't skip your own turn.
     next_call = await dispatch(s, chore, call.assignee_id, utcnow() + timedelta(days=chore.every_days))
-    return Completion(call=call, covered_for=covered_for, points=points, next_call=next_call)
+    return Completion(call=call, covered_for=covered_for, points=points, next_call=next_call, photo_bonus=photo_bonus)
+
+
+# ---------- disputes and moderation ----------
+
+def disputes_needed(other_roommates: int) -> int:
+    """2 disputes, or half the house (rounded up) when the house is small. Never less than 1."""
+    return min(2, max(1, math.ceil(other_roommates / 2)))
+
+
+@dataclass
+class DisputeResult:
+    call: Call
+    votes: int
+    needed: int
+    revoked: bool
+    reopened: Call | None
+
+
+async def dispute(s: AsyncSession, guild_id: int, call_id: int, user_id: int) -> DisputeResult:
+    """A roommate flags a closed call. Enough flags within the window revoke it."""
+    mate = await _require_responder(s, guild_id, user_id)
+    call = await _get_call(s, guild_id, call_id)
+    if call.status == CallStatus.REVOKED:
+        raise DishpatchError("This call was already revoked.")
+    if call.status != CallStatus.DONE:
+        raise DishpatchError("Only closed calls can be disputed.")
+    if call.completed_by_id == mate.id:
+        raise DishpatchError("You can't dispute your own call. Nice try. 😏")
+    if utcnow() > call.completed_at + timedelta(hours=settings.dispute_hours):
+        raise DishpatchError(f"The {settings.dispute_hours}h dispute window has closed. This call is verified. ✅")
+    already = await s.scalar(select(Dispute).where(Dispute.call_id == call.id, Dispute.roommate_id == mate.id))
+    if already:
+        raise DishpatchError("You already disputed this one.")
+
+    s.add(Dispute(call_id=call.id, roommate_id=mate.id))
+    await s.flush()
+    votes = await s.scalar(select(func.count(Dispute.id)).where(Dispute.call_id == call.id))
+    others = sum(1 for r in await roster(s, guild_id) if r.id != call.completed_by_id)
+    needed = disputes_needed(others)
+
+    reopened = None
+    revoked = votes >= needed
+    if revoked:
+        reopened = await _revoke(s, call)
+    return DisputeResult(call=call, votes=votes, needed=needed, revoked=revoked, reopened=reopened)
+
+
+async def admin_remove(s: AsyncSession, guild_id: int, call_id: int) -> tuple[Call, Call | None]:
+    """An admin removes a completion (e.g. an inappropriate photo). Revokes it like a dispute would."""
+    call = await _get_call(s, guild_id, call_id)
+    if call.status == CallStatus.REVOKED:
+        raise DishpatchError("This call was already revoked.")
+    if call.status != CallStatus.DONE:
+        raise DishpatchError("Only closed calls can be removed.")
+    return call, await _revoke(s, call)
+
+
+async def _revoke(s: AsyncSession, call: Call) -> Call | None:
+    """Take the points back and hand the chore back to whoever it was dispatched to."""
+    call.status = CallStatus.REVOKED
+    call.points_awarded = 0
+    current = await open_call_for(s, call.chore_id)
+    if current:
+        current.status = CallStatus.CANCELLED
+    await s.flush()
+    if not call.chore.active:
+        return None
+    reopened = Call(chore_id=call.chore_id, assignee_id=call.assignee_id, due_at=utcnow() + timedelta(days=1))
+    s.add(reopened)
+    await s.flush()
+    await s.refresh(reopened)
+    return reopened
 
 
 async def open_calls(s: AsyncSession, guild_id: int) -> list[Call]:

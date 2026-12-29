@@ -19,6 +19,12 @@ class Settings:
     dispatch_interval_minutes: int = int(os.getenv("DISPATCH_INTERVAL_MINUTES", "5"))
     # Hours after the due time before a call counts as missed and passes to the next roommate.
     grace_hours: int = int(os.getenv("GRACE_HOURS", "24"))
+    # Hours after a call is closed during which roommates can dispute it.
+    dispute_hours: int = int(os.getenv("DISPUTE_HOURS", "24"))
+    # Hours a chore proposal stays open for voting.
+    proposal_hours: int = int(os.getenv("PROPOSAL_HOURS", "48"))
+    # Days between hazard pay reviews.
+    hazard_days: int = int(os.getenv("HAZARD_DAYS", "7"))
 
 
 settings = Settings()
