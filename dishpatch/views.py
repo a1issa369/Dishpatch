@@ -8,6 +8,7 @@ from .db import Session
 from .models import ProposalStatus
 from .ui import (
     DIFFICULTY_LABELS,
+    HELP_TABS,
     ballot_open_embed,
     ballot_result_embed,
     call_message,
@@ -245,4 +246,37 @@ class VetoButton(discord.ui.DynamicItem[discord.ui.Button], template=r"dishpatch
         await interaction.response.edit_message(embed=ballot_result_embed(t, vetoed_by=interaction.user), view=None)
 
 
-ALL_BUTTONS = (CloseCallButton, DisputeButton, RemoveProofButton, DifficultySelect, VoteNoButton, VetoButton)
+# ---------- help tabs ----------
+
+class HelpTabButton(
+    discord.ui.DynamicItem[discord.ui.Button], template=r"dishpatch:help:(?P<page>start|voting|proof|points)"
+):
+    """One tab of the /help guide. The current tab is highlighted and disabled."""
+
+    def __init__(self, page: str, active: bool = False):
+        super().__init__(
+            discord.ui.Button(
+                label=HELP_TABS[page],
+                style=discord.ButtonStyle.primary if active else discord.ButtonStyle.secondary,
+                disabled=active,
+                custom_id=f"dishpatch:help:{page}",
+            )
+        )
+        self.page = page
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match["page"])
+
+    async def callback(self, interaction: discord.Interaction):
+        from .ui import help_message
+
+        msg = interaction.message
+        if msg is not None and msg.flags.ephemeral:
+            await interaction.response.edit_message(**help_message(self.page))  # your own copy: flip in place
+        else:
+            # The public welcome guide stays put for everyone; you get a private copy on that tab.
+            await interaction.response.send_message(**help_message(self.page), ephemeral=True)
+
+
+ALL_BUTTONS = (CloseCallButton, DisputeButton, RemoveProofButton, DifficultySelect, VoteNoButton, VetoButton, HelpTabButton)

@@ -9,7 +9,7 @@ from .. import governance as gov
 from .. import services as svc
 from ..db import Session
 from ..models import ProofMode, RulesMode
-from ..ui import GREEN, NO_PINGS, call_message, embed, help_embed, roster_embed, settings_embed
+from ..ui import GREEN, NO_PINGS, call_message, embed, help_message, roster_embed, settings_embed
 
 
 class Household(commands.Cog):
@@ -24,11 +24,11 @@ class Household(commands.Cog):
         if channel is None or not channel.permissions_for(me).send_messages:
             channel = next((c for c in guild.text_channels if c.permissions_for(me).send_messages), None)
         if channel:
-            await channel.send(embed=help_embed(welcome=True))
+            await channel.send(**help_message(welcome=True))
 
     @app_commands.command(name="help", description="How Dishpatch works, plus every command.")
     async def help_(self, interaction: discord.Interaction):
-        await interaction.response.send_message(embed=help_embed(), ephemeral=True)
+        await interaction.response.send_message(**help_message(), ephemeral=True)
 
     @app_commands.command(description="Set up Dishpatch and pick the channel where calls get posted.")
     @app_commands.describe(channel="Where Dishpatch posts new calls and reminders")

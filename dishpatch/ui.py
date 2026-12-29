@@ -225,65 +225,109 @@ def roster_embed(user_ids: list[int]) -> discord.Embed:
 
 # ---------- the guide ----------
 
-def help_embed(welcome: bool = False) -> discord.Embed:
-    title = "👋 Thanks for adding Dishpatch!" if welcome else "📟 Dishpatch: the chore dispatcher"
-    e = embed(
-        title,
-        "Chores are **calls**. Roommates are **responders**. Dishpatch sends each call to the next "
-        "person in the rotation, so nobody has to be the house nag.",
-    )
+HELP_TABS = {
+    "start": "🚀 Start",
+    "voting": "🗳️ Voting",
+    "proof": "📸 Proof",
+    "points": "🏆 Points",
+}
+
+
+def _help_start(e: discord.Embed) -> None:
     e.add_field(
         name="🚀 Get started (2 minutes)",
         value=(
             "**1.** An admin runs `/setup` and picks a channel for calls\n"
             "**2.** Everyone runs `/join`\n"
-            "**3.** Propose chores: `/chore add name:Dishes every_days:2 points:3`, and the house votes\n"
+            "**3.** Propose chores with `/chore add`, and the house votes\n"
             "**4.** Finished one? Run `/done` and attach a photo, or hit **✅ Close call**"
         ),
         inline=False,
     )
     e.add_field(
-        name="📋 Commands",
+        name="📋 Everyday commands",
         value=(
-            "`/calls` the dispatch board\n"
-            "`/done` close a call (+ photo)\n"
-            "`/leaderboard` who carried the house\n"
+            "`/calls` the dispatch board: what's open and who has it\n"
+            "`/done` close a call (attach a photo for +1)\n"
+            "`/leaderboard` who carried the house this week\n"
             "`/roster` who's on duty\n"
-            "`/chore add` · `remove` · `proof`\n"
-            "`/join` · `/leave` · `/settings`"
+            "`/help` this guide"
         ),
-        inline=True,
+        inline=False,
     )
+
+
+def _help_voting(e: discord.Embed) -> None:
+    e.add_field(
+        name="🗳️ Proposing a chore",
+        value="`/chore add name:Bathroom every_days:7 points:8` posts a ballot. Your `points` is your own "
+        "difficulty vote. In **admin** mode, admins add chores directly instead.",
+        inline=False,
+    )
+    e.add_field(
+        name="👍 Voting",
+        value="Vote yes by picking how hard the chore is, from **1 · Quick** to **10 · Dreaded**, or tap "
+        "**👎 Not needed**. The chore's points become the **median** rating, so one extreme vote can't skew it. "
+        "Ratings stay anonymous, and you can change your vote until it closes.",
+        inline=False,
+    )
+    e.add_field(
+        name="✅ Passing",
+        value=f"A majority of the roster passes it right away. If voting closes after {settings.proposal_hours}h "
+        "first, it passes only with more yes than no votes. Admins can **🛑 Veto** but can't force a chore through.",
+        inline=False,
+    )
+    e.add_field(
+        name="💸 Hazard pay",
+        value=f"A chore that gets missed or covered gains **+1 pt** every {settings.hazard_days} days (max 10) "
+        "until people stop dodging it.",
+        inline=False,
+    )
+    e.add_field(name="⚙️ Admin commands", value="`/settings` · `/chore remove`", inline=False)
+
+
+def _help_proof(e: discord.Embed) -> None:
+    e.add_field(
+        name="📸 Photo proof",
+        value="Attach a photo to `/done` and it becomes a **case file**. Silly photos encouraged. "
+        "By default a photo earns **+1**.",
+        inline=False,
+    )
+    e.add_field(
+        name="🚩 Disputes",
+        value=f"Think a chore wasn't really done? Hit **🚩 Dispute** on its case file within {settings.dispute_hours}h. "
+        "2 disputes (or half a small house) revoke the points and send the chore back to whoever it was "
+        "dispatched to. Disputes are anonymous, and you can't dispute your own.",
+        inline=False,
+    )
+    e.add_field(
+        name="🗑️ Admin removal",
+        value="Admins can **🗑️ Remove** any case file instantly. That deletes the photo and revokes the points.",
+        inline=False,
+    )
+    e.add_field(
+        name="⚙️ Proof rules",
+        value="Admins set the house rule with `/settings proof:` (required, optional or off), "
+        "or one chore with `/chore proof`.",
+        inline=False,
+    )
+
+
+def _help_points(e: discord.Embed) -> None:
     e.add_field(
         name="🎚️ Priority",
         value="🟢 Low · 1 pt\n🟡 Medium · 2–3 pts\n🟠 High · 4–6 pts\n🔴 Critical · 7+ pts",
         inline=True,
     )
     e.add_field(
-        name="🗳️ Fair rules",
-        value="In **democratic** mode (the default), `/chore add` posts a ballot. Vote yes by rating how hard "
-        "the chore is (1–10). Its points become the **median** rating, so one extreme vote can't skew it. "
-        "A majority passes it, and admins can veto. Chores that keep getting dodged earn **💸 hazard pay**: "
-        f"+1 pt every {settings.hazard_days} days until someone does them.",
-        inline=False,
+        name="➕ Bonuses",
+        value="🦸 Cover someone's call: **+1**\n📸 Attach a photo: **+1**",
+        inline=True,
     )
     e.add_field(
         name="🦸 Covering",
-        value="Close a call that was dispatched to someone else and you **cover** it: **+1 bonus**. "
+        value="Close a call that was dispatched to someone else and you **cover** it. "
         "Covering never skips your own turn.",
-        inline=False,
-    )
-    e.add_field(
-        name="📸 Photo proof",
-        value="Attach a photo to `/done` as proof. Silly photos encouraged. By default a photo earns **+1**. "
-        "Admins can make photos required or turn the bonus off with `/settings`, or per chore with `/chore proof`.",
-        inline=False,
-    )
-    e.add_field(
-        name="🚩 Disputes",
-        value=f"Think a chore wasn't really done? Hit **🚩 Dispute** on its case file within {settings.dispute_hours}h. "
-        "2 disputes (or half a small house) revoke the points and send the chore back. "
-        "Admins can **🗑️ Remove** any photo instantly.",
         inline=False,
     )
     e.add_field(
@@ -292,7 +336,40 @@ def help_embed(welcome: bool = False) -> discord.Embed:
         "It's a missed call and goes to the next responder.",
         inline=False,
     )
+    e.add_field(
+        name="🏆 Leaderboard",
+        value="`/leaderboard` ranks the last 7 days. Disputed or removed points don't count.",
+        inline=False,
+    )
+
+
+HELP_PAGES = {"start": _help_start, "voting": _help_voting, "proof": _help_proof, "points": _help_points}
+
+
+def help_embed(page: str = "start", welcome: bool = False) -> discord.Embed:
+    if page == "start":
+        title = "👋 Thanks for adding Dishpatch!" if welcome else "📟 Dishpatch: the chore dispatcher"
+        description = (
+            "Chores are **calls**. Roommates are **responders**. Dishpatch sends each call to the next "
+            "person in the rotation, so nobody has to be the house nag."
+        )
+    else:
+        title = f"📟 Dishpatch guide · {HELP_TABS[page]}"
+        description = ""
+    e = embed(title, description)
+    HELP_PAGES[page](e)
+    e.set_footer(text="Tap a tab below to see more · Dishpatch 📟")
     return e
+
+
+def help_message(page: str = "start", welcome: bool = False) -> dict:
+    """The guide with tab buttons. Tapping a tab swaps the page in place."""
+    from .views import HelpTabButton
+
+    view = discord.ui.View(timeout=None)
+    for key in HELP_TABS:
+        view.add_item(HelpTabButton(key, active=key == page))
+    return {"embed": help_embed(page, welcome), "view": view}
 
 
 # ---------- house rules: ballots, settings, hazard pay ----------
